@@ -1,6 +1,5 @@
 """Compatibility adapter for scholarly 1.7.11's free-proxy support."""
 import ipaddress
-import time
 from urllib.parse import urlencode
 
 from bs4 import BeautifulSoup
@@ -20,19 +19,18 @@ def parse_proxy_list(html):
         raise ValueError('Proxy list table was not found')
     headers = [''.join(cell.get_text().lower().split())
                for cell in rows[0].find_all(['th', 'td'])]
-    combined = next((i for i, h in enumerate(headers) if h in ('ip:port', 'ipaddress:port')), None)
-    ip_column = next((i for i, h in enumerate(headers) if h in ('ip', 'ipaddress')), None)
-    port_column = headers.index('port') if 'port' in headers else None
-    protocol_column = headers.index('protocol') if 'protocol' in headers else None
-    if combined is None and (ip_column is None or port_column is None):
+    if not ({'ip:port', 'ipaddress:port'} & set(headers) or
+            ('port' in headers and {'ip', 'ipaddress'} & set(headers))):
         raise ValueError('Unrecognized proxy list columns: ' + ', '.join(headers))
     proxies = []
     for row in rows[1:]:
-        cells = [cell.get_text(strip=True) for cell in row.find_all(['td', 'th'])]
+        values = dict(zip(headers, [c.get_text(strip=True) for c in row.find_all(['td', 'th'])]))
         try:
-            if protocol_column is not None and cells[protocol_column].upper() not in ('HTTP', 'HTTPS'):
+            if values.get('protocol', 'HTTP').upper() not in ('HTTP', 'HTTPS'):
                 continue
-            address = cells[combined] if combined is not None else f'{cells[ip_column]}:{cells[port_column]}'
+            address = values.get('ip:port') or values.get('ipaddress:port')
+            if address is None:
+                address = f"{values.get('ipaddress', values.get('ip', ''))}:{values.get('port', '')}"
             host, port = address.rsplit(':', 1)
             ip = ipaddress.ip_address(host.strip('[]'))
             # Public lists must not cause requests to loopback/private networks.
@@ -42,7 +40,7 @@ def parse_proxy_list(html):
             proxy = f'http://{host}:{int(port)}'
             if proxy not in proxies:
                 proxies.append(proxy)
-        except (ValueError, IndexError):
+        except ValueError:
             continue
     if not proxies:
         raise ValueError('Proxy list contains no valid HTTP proxy addresses')
@@ -67,34 +65,22 @@ class VerifiedProxyGenerator(ProxyGenerator):
         super().__init__()
         self.scholar_id = scholar_id
         self.probe_url = 'https://scholar.google.com/citations?' + urlencode({'hl': 'en', 'user': scholar_id})
-        self._candidates = iter(())
-        self._deadline = 0
         self._tested = 0
 
-    def FreeProxies(self, timeout=5, wait_time=180, max_candidates=30):
+    def FreeProxies(self, timeout=5, max_candidates=30):
         self._TIMEOUT = timeout
-        self._deadline = time.monotonic() + wait_time
         response = requests.get(PROXY_LIST_URL, timeout=15)
         response.raise_for_status()
         proxies = parse_proxy_list(response.text)
         self.logger.info('Parsed %d valid proxy addresses; testing at most %d.', len(proxies), max_candidates)
-        self._candidates = iter(proxies[:max_candidates])
+        candidates = iter(proxies[:max_candidates])
         self.proxy_mode = ProxyMode.FREE_PROXIES
-        self._proxy_gen = self._next_candidate
-        while True:
-            proxy = self._next_candidate(None)
+        # scholarly calls this same iterator when a selected proxy stops working.
+        self._proxy_gen = lambda _old_proxy: next(candidates)
+        for proxy in candidates:
             if self._use_proxy(proxy):
                 return True
-
-    def _next_candidate(self, _old_proxy):
-        if time.monotonic() < self._deadline:
-            proxy = next(self._candidates, None)
-            if proxy is not None:
-                return proxy
-        raise MaxTriesExceededException(
-            f'No verified Google Scholar proxy available after {self._tested} checks; '
-            'existing citation data was not updated.'
-        )
+        raise MaxTriesExceededException('No verified Google Scholar proxy available')
 
     def _new_session(self, **kwargs):
         kwargs['trust_env'] = False
