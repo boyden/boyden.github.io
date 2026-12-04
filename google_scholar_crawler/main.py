@@ -1,15 +1,22 @@
-from scholarly import scholarly, ProxyGenerator
-import jsonpickle
+from scholarly import scholarly
+from verified_proxy import VerifiedProxyGenerator
+import logging
 import json
 from datetime import datetime
 import os
 
-# Setup proxy
-pg = ProxyGenerator()
-pg.FreeProxies()  # Use free rotating proxies
-scholarly.use_proxy(pg)
+logging.basicConfig(level=logging.INFO, format='%(levelname)s: %(message)s')
+scholar_id = os.environ['GOOGLE_SCHOLAR_ID'].strip()
+if not scholar_id:
+    raise ValueError('GOOGLE_SCHOLAR_ID must not be empty')
+pg = VerifiedProxyGenerator(scholar_id)
+pg.FreeProxies()
+# Explicitly use the verified pool for both routes. Otherwise scholarly creates
+# a second pool using the broken upstream parser/checker.
+scholarly.use_proxy(pg, pg)
+scholarly.set_timeout(15)
 
-author: dict = scholarly.search_author_id(os.environ['GOOGLE_SCHOLAR_ID'])
+author: dict = scholarly.search_author_id(scholar_id)
 scholarly.fill(author, sections=['basics', 'indices', 'counts', 'publications'])
 name = author['name']
 author['updated'] = str(datetime.now())

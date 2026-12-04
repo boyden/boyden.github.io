@@ -15,14 +15,24 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with:
           python-version: '3.12.15'
-      - name: Run
+      - name: Install dependencies
+        working-directory: ./google_scholar_crawler
         run: |
-          cd ./google_scholar_crawler
           python --version
           python -m pip install -r requirements.txt
           python -m pip check
-          python main.py
-          cd ./results
+      - name: Test proxy handling
+        working-directory: ./google_scholar_crawler
+        run: python -m unittest discover -s tests -v
+      - name: Fetch citation data
+        timeout-minutes: 10
+        working-directory: ./google_scholar_crawler
+        run: python -u main.py
+        env:
+          GOOGLE_SCHOLAR_ID: ${{ secrets.GOOGLE_SCHOLAR_ID }}
+      - name: Commit and push results
+        working-directory: ./google_scholar_crawler/results
+        run: |
           git init
           git config --local user.name "${GITHUB_ACTOR}"
           git config --local user.email "${GITHUB_ACTOR}@users.noreply.github.com"
@@ -30,5 +40,3 @@ jobs:
           git add *.json
           git commit -m "Updated Citation Data"
           git push "${remote_repo}" HEAD:google-scholar-stats --force
-        env:
-          GOOGLE_SCHOLAR_ID: ${{ secrets.GOOGLE_SCHOLAR_ID }}
